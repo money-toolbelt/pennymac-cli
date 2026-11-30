@@ -25,7 +25,7 @@ use pmac::config::{
 };
 
 const BIN: &str = "pmac";
-const REPO: &str = "piekstra/pennymac-cli";
+const REPO: &str = "money-toolbelt/pennymac-cli";
 
 /// Pennymac mortgage servicing portal from the command line — balance, escrow,
 /// statements, transactions, and documents. Read-only. Unofficial.

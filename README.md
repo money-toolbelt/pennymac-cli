@@ -32,7 +32,7 @@ secrets, ISO dates, and family exit codes.
 ## Install
 
 ```console
-$ git clone https://github.com/piekstra/pennymac-cli
+$ git clone https://github.com/money-toolbelt/pennymac-cli
 $ cd pennymac-cli
 $ make install      # cargo install + macOS re-sign so keychain grants persist
 ```

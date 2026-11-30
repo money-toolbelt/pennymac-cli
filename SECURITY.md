@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Please report security issues privately via GitHub's
-[security advisories](https://github.com/piekstra/pennymac-cli/security/advisories/new)
+[security advisories](https://github.com/money-toolbelt/pennymac-cli/security/advisories/new)
 rather than a public issue.
 
 ## Threat model
