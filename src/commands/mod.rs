@@ -14,13 +14,11 @@ pub mod summary;
 pub mod transactions;
 pub mod writes;
 
-use pk_cli_auth::reauth::with_reauth;
 use pk_cli_core::{CliError, CommonArgs};
-use pk_cli_secrets::CredentialStore;
 use serde_json::Value;
 
-use crate::client::{establish_session, Portal};
-use crate::config::{Config, DEVICE_ACCOUNT, KEYCHAIN_ACCOUNT};
+use crate::account::Account;
+use crate::client::Portal;
 
 // The output contract lives in the shared crate; re-exported so the command
 // modules keep their short `use super::{emit, items, table_view}`.
@@ -36,83 +34,16 @@ pub const BANK_ACCOUNTS: &str = "/api/payment/get_bank_accounts";
 
 pub struct Ctx<'a> {
     pub common: &'a CommonArgs,
-    pub cfg: &'a Config,
-    pub creds: &'a CredentialStore,
+    /// The account of the command's `--profile`.
+    pub account: &'a Account<'a>,
 }
 
 impl Ctx<'_> {
-    /// A portal session replayed from the keychain. Expiry surfaces as a
-    /// `CliError::Auth` (exit 3) on the first read.
-    pub fn client(&self) -> Result<Portal, CliError> {
-        Portal::from_cached_session(self.cfg, self.creds)
-    }
-
-    /// Run a read against the portal, re-authenticating once if the session
-    /// has lapsed and the device is trusted.
-    ///
-    /// **Reads only.** The retry rails live in `pk_cli_auth::reauth`; a fresh
-    /// client is built per attempt so the retry picks up the session that
-    /// `relogin` just wrote to the keychain.
+    /// Run a read against the portal, signing in again once if the session has lapsed
+    /// and the device is trusted ([`Account::read`]). **Reads only.**
     pub fn read<T>(&self, op: impl Fn(&Portal) -> Result<T, CliError>) -> Result<T, CliError> {
-        with_reauth(|| op(&self.client()?), || self.relogin())
+        self.account.read(op)
     }
-
-    /// Mint a fresh session from the stored password + device-trust cookies.
-    fn relogin(&self) -> Result<(), CliError> {
-        let username = self.cfg.username();
-        let password = self.creds.get(KEYCHAIN_ACCOUNT)?;
-        let has_device = self.creds.get(DEVICE_ACCOUNT)?.is_some();
-        if let Some(reason) = relogin_blocked(
-            self.cfg.auto_login(),
-            username.as_deref(),
-            password.is_some(),
-            has_device,
-        ) {
-            return Err(CliError::Auth(reason));
-        }
-        let (username, password) = (username.expect("checked"), password.expect("checked"));
-        if !self.common.quiet {
-            eprintln!("session expired — re-authenticating as {username}");
-        }
-        establish_session(self.cfg, self.creds, &username, &password)
-    }
-}
-
-/// Why an automatic re-login can't proceed, if it can't.
-///
-/// Split from the action so the policy is testable without a keychain, and so
-/// every refusal names the one command that fixes it. Unattended re-auth needs
-/// the device-trust cookies too: without them the portal would demand a fresh
-/// SMS code that no non-interactive run can answer.
-fn relogin_blocked(
-    auto_login: bool,
-    username: Option<&str>,
-    has_password: bool,
-    has_device: bool,
-) -> Option<String> {
-    if !auto_login {
-        return Some("portal session expired — run `pmac auth login` (auto_login is off)".into());
-    }
-    if username.is_none() {
-        return Some(
-            "portal session expired and no username is configured — run \
-             `pmac config set username <you>`, then `pmac auth login`"
-                .into(),
-        );
-    }
-    if !has_password {
-        return Some(
-            "portal session expired and no password is stored — run `pmac auth login`".into(),
-        );
-    }
-    if !has_device {
-        return Some(
-            "portal session expired and this device isn't remembered — run \
-             `pmac auth login` (it needs a verification code)"
-                .into(),
-        );
-    }
-    None
 }
 
 /// Emit a DTO, taking the `--json` flag off the context.
@@ -200,41 +131,5 @@ mod paginate_tests {
             limit: None,
         };
         assert!(paginate(received, "received", &r).is_empty());
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn relogin_proceeds_when_everything_is_in_place() {
-        assert_eq!(relogin_blocked(true, Some("me"), true, true), None);
-    }
-
-    #[test]
-    fn relogin_declines_when_auto_login_is_off() {
-        let why = relogin_blocked(false, Some("me"), true, true).expect("blocked");
-        assert!(why.contains("auto_login is off"), "{why}");
-        assert!(why.contains("pmac auth login"), "{why}");
-    }
-
-    #[test]
-    fn auto_login_off_takes_precedence() {
-        let why = relogin_blocked(false, None, false, false).expect("blocked");
-        assert!(why.contains("auto_login is off"), "{why}");
-    }
-
-    #[test]
-    fn relogin_declines_without_username_password_or_device() {
-        assert!(relogin_blocked(true, None, true, true)
-            .unwrap()
-            .contains("config set username"));
-        assert!(relogin_blocked(true, Some("me"), false, true)
-            .unwrap()
-            .contains("no password is stored"));
-        let no_dev = relogin_blocked(true, Some("me"), true, false).unwrap();
-        assert!(no_dev.contains("isn't remembered"), "{no_dev}");
-        assert!(no_dev.contains("verification code"), "{no_dev}");
     }
 }

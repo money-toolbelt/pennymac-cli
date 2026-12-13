@@ -11,16 +11,22 @@ rather than a public issue.
 `pmac` authenticates to Pennymac's mortgage servicing portal on behalf of one
 borrower and reads their loan and financial data. What's worth protecting:
 
-- **The portal password**, stored in the OS keychain under service
-  `piekstra.pmac`, account `password`. Read at point of use, never logged,
-  never on argv, never written to disk. It is posted to the identity server in
-  the site's own `base64(charCode,…)` encoding — an encoding, not encryption;
-  treat the stored value as the password itself.
-- **The session cookie** (`PMST`, keychain account `session`) and the
-  **device-trust cookies** (account `device`). Both are credentials: the
-  session cookie reads the account until the portal expires it, and the device
-  cookies let a login skip the SMS second factor. They live only in the
-  keychain and are redacted from all output.
+- **The portal password.** Read at point of use, never logged, never on argv, never
+  in a plain file. It is posted to the identity server in the site's own
+  `base64(charCode,…)` encoding — an encoding, not encryption; treat the stored
+  value as the password itself.
+- **The session cookie** (`PMST`) and the **device-trust cookies**. Both are
+  credentials: the session cookie reads the account until the portal expires it, and
+  the device cookies let a login skip the SMS second factor. They are redacted from all
+  output.
+
+  All three are one entry per profile in an owner-only file under `~/.config/pmac/vault/`,
+  encrypted with the key in the keychain item `piekstra.pmac` / `vault-key`. The profile
+  that adopted the sign-in of a release before 0.3.0 keeps them in the keychain items they
+  were in: `password`, `session`, `device` and, for a login that waits for its code,
+  `pending-login`.
+- **The portal username** is in `~/.config/pmac/config.json`, and in the copy
+  `config.json.before-storage-names` beside it, made by the first `profiles` command.
 - **The `user_access` bearer token.** Minted per session from
   `request_token`; held in memory only, never persisted, never logged.
 
@@ -41,8 +47,9 @@ Prefer piping from a password manager over typing:
 
 ```console
 $ op read 'op://Private/pennymac/password' \
-    | pmac auth set-credential --stdin --overwrite
+    | pmac auth set-credential --stdin --overwrite --profile <NAME>
 ```
 
-`pmac auth logout --forget` removes the password, session cookie, and
-device-trust cookies from the keychain and clears the config.
+`pmac auth logout --forget --profile <NAME>` removes the password, session cookie, and
+device-trust cookies of that profile. `pmac profiles remove <NAME>` removes the profile
+with them.

@@ -16,10 +16,11 @@ release:
 	$(CARGO) build --release
 
 test:
-	$(CARGO) test --all
+	$(CARGO) test --all --features test-keys
 
 lint:
-	$(CARGO) clippy --all-targets -- -D warnings
+	$(CARGO) clippy --all-targets --features test-keys -- -D warnings
+	$(CARGO) clippy -- -D warnings
 
 fmt:
 	$(CARGO) fmt --all
@@ -61,8 +62,11 @@ else echo "cli-common/scripts/dev-sign.sh not found — $(SIGN_TARGET) left ad-h
 endef
 
 # Cheap sanity checks needing no config or network: version, help, and the two
-# commands that answer without a session.
+# commands that answer without a session. `test-keys` keeps secrets in files for the
+# tests; a build without it has none of that.
+smoke: export XDG_CONFIG_HOME = $(CURDIR)/target/smoke
 smoke: release
+	@! grep -aq PMAC_TEST_KEYS target/release/$(BIN)
 	./target/release/$(BIN) --version
 	./target/release/$(BIN) --help > /dev/null
 	./target/release/$(BIN) info > /dev/null

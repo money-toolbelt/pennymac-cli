@@ -7,7 +7,9 @@ Claude-specific notes:
 
 - **`make verify` is the gate.** Run it before calling a change done; it's
   exactly what CI runs (`fmt-check` + `clippy -D warnings` + tests + smoke).
-- **Tests are offline.** No test may touch the network or the keychain. If you
+- **Tests are offline.** No test may touch the real portal or the real keychain; the
+  only network allowed is the local test portal on 127.0.0.1, and the keychain is the
+  file-backed one from the `test-keys` feature (`make test`). If you
   need new portal data, capture it, scrub it per `tests/fixtures/README.md`,
   and add a fixture.
 - **This CLI is read-only, enforced in three places that must agree:**
