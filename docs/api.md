@@ -60,11 +60,11 @@ lands on `/users/mfa` and an SMS code goes out. The code is verified with:
 (`_secure_pennymacusa_com_tfa` and a set of `ft*` cookies on the identity
 host). **Replaying those cookies on a later login skips MFA entirely** — this
 is the difference between an unattended re-auth and one that needs a phone.
-`pmac` stores them (keychain account `device`) and seeds them on every login.
+`pmac` stores them (`device` in a profile's sign-in) and seeds them on every login.
 
 Because a code is single-use and expires in minutes, `pmac auth login` on a
-non-TTY parks the in-flight identity session (keychain account `pending-login`)
-and exits asking for `pmac auth login --code <CODE>`, which resumes *that*
+non-TTY parks the in-flight identity session and exits asking for
+`pmac auth login --code <CODE> --profile <NAME>`, which resumes *that*
 session rather than starting a fresh one the code wouldn't match.
 
 ### The session + bearer, on every read
@@ -81,8 +81,7 @@ Once logged in, reads never touch the identity host. They:
 **and** the bearer. `pmac` mints the bearer once per process and reuses it.
 
 Cookies worth naming: `PMST` (session, httpOnly, mypennymac) and the
-`AWSALB`/`AWSALBCORS` load-balancer pair. `pmac` persists all three (keychain
-account `session`) and writes them back if the portal rotates them.
+`AWSALB`/`AWSALBCORS` load-balancer pair. `pmac` persists all three and writes them back if the portal rotates them.
 
 ### Session expiry
 

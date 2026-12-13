@@ -33,13 +33,14 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Duration;
 
+use pk_cli_auth::password_guard::{Unsigned, Why};
 use pk_cli_core::transport::{require_secure_url, secure_redirects};
-use pk_cli_core::CliError;
-use pk_cli_secrets::{CredentialStore, Secret};
+use pk_cli_core::{CliError, Reason};
+use pk_cli_secrets::Secret;
 use reqwest::cookie::CookieStore;
 use serde_json::{json, Value};
 
-use crate::config::{Config, DEVICE_ACCOUNT, SESSION_ACCOUNT};
+use crate::config::Config;
 
 /// A recent desktop Chrome UA. The identity host sits behind bot protection
 /// that rejects obviously-scripted clients.
@@ -89,13 +90,6 @@ pub struct Portal {
     identity: String,
     client_id: String,
     token: RefCell<Option<TokenCtx>>,
-    /// Keychain write-back for a rotated session bundle.
-    sync: Option<SessionSync>,
-}
-
-struct SessionSync {
-    creds: CredentialStore,
-    last: RefCell<String>,
 }
 
 /// Refuse an absolute URL off `https` for `api`, before a session exists. A path
@@ -136,7 +130,7 @@ fn portal_redirects() -> reqwest::redirect::Policy {
 }
 
 impl Portal {
-    /// A client with an empty cookie jar and no keychain write-back.
+    /// A client with an empty cookie jar.
     pub fn new(cfg: &Config) -> Result<Self, CliError> {
         let base = cfg.base_url();
         let identity = cfg.identity_url();
@@ -162,23 +156,14 @@ impl Portal {
             identity,
             client_id: cfg.client_id(),
             token: RefCell::new(None),
-            sync: None,
         })
     }
 
-    /// Replay a cached session from the keychain. Not verified here; the first
-    /// read surfaces expiry.
-    pub fn from_cached_session(cfg: &Config, creds: &CredentialStore) -> Result<Self, CliError> {
-        // First, so a refused URL never costs a keychain read.
-        let mut portal = Portal::new(cfg)?;
-        let session = creds.get(SESSION_ACCOUNT)?.ok_or_else(|| {
-            CliError::Auth("no portal session stored — run `pmac auth login`".into())
-        })?;
-        portal.seed_bundle(&portal.base.clone(), session.expose());
-        portal.sync = Some(SessionSync {
-            creds: CredentialStore::new(creds.service()),
-            last: RefCell::new(session.expose().to_string()),
-        });
+    /// A client with a stored session. Not verified here; the first read surfaces
+    /// expiry.
+    pub fn with_session(cfg: &Config, session: &str) -> Result<Self, CliError> {
+        let portal = Portal::new(cfg)?;
+        portal.seed_bundle(&portal.base.clone(), session);
         Ok(portal)
     }
 
@@ -259,62 +244,37 @@ impl Portal {
 
     fn seed_bundle(&self, base: &str, bundle: &str) {
         let url = Self::as_url(base);
+        // `Secure` would keep it from a test's portal on this machine.
+        let secure = match url.scheme() {
+            "http" => "",
+            _ => "; Secure",
+        };
         for pair in bundle.split(';') {
             let pair = pair.trim();
             if pair.is_empty() {
                 continue;
             }
             self.jar
-                .add_cookie_str(&format!("{pair}; Path=/; Secure"), &url);
-        }
-    }
-
-    /// Persist the session bundle if the portal rotated any of it. Best-effort.
-    fn sync_session(&self) {
-        let Some(sync) = &self.sync else { return };
-        let Some(current) = self.session_bundle() else {
-            return;
-        };
-        let current = current.expose().to_string();
-        if *sync.last.borrow() == current {
-            return;
-        }
-        if sync
-            .creds
-            .set(SESSION_ACCOUNT, &Secret::new(current.clone()))
-            .is_ok()
-        {
-            *sync.last.borrow_mut() = current;
+                .add_cookie_str(&format!("{pair}; Path=/{secure}"), &url);
         }
     }
 
     // ---- Authentication ----------------------------------------------------
 
-    /// Start a login: fetch the sign-in page, then post the credentials.
+    /// Start a login: fetch the sign-in page, then post the credentials, once.
     ///
     /// Returns [`LoginOutcome::Authenticated`] when the device is trusted and
     /// the OAuth redirect completed to a session cookie, or
     /// [`LoginOutcome::TwoFactorRequired`] when the portal wants an SMS/email
-    /// code (see [`Portal::send_code`] / [`Portal::verify_code`]).
-    pub fn login(&self, username: &str, password: &Secret) -> Result<LoginOutcome, CliError> {
-        let signin = self
-            .http
-            .get(self.authorize_url())
-            .send()
-            .map_err(|e| upstream("fetching the sign-in page failed", e))?;
-        let signin_html = signin
-            .text()
-            .map_err(|e| upstream("reading the sign-in page", e))?;
-        let token = csrf_token(&signin_html).ok_or_else(|| {
-            CliError::Upstream(
-                "could not find the login form token — the portal may have changed".into(),
-            )
-        })?;
-
+    /// code (see [`Portal::send_code`] / [`Portal::verify_code`]). Nothing is sent to the
+    /// phone by this alone. Only [`Account`](crate::account::Account) calls it, through
+    /// `send_password`, which keeps what an [`Unsigned`] says of the password.
+    pub fn login(&self, username: &str, password: &str) -> Result<LoginOutcome, Unsigned> {
+        let token = self.sign_in_token().map_err(Unsigned::untried)?;
         let form = [
             ("authenticity_token", token.as_str()),
             ("user[user_name]", username),
-            ("user[password]", &encode_password(password.expose())),
+            ("user[password]", &encode_password(password)),
             ("user[remember_device]", "true"),
         ];
         let resp = self
@@ -325,8 +285,18 @@ impl Portal {
             ))
             .header("Origin", self.identity.trim_end_matches('/'))
             .form(&form)
-            .send()
-            .map_err(|e| upstream("login request failed", e))?;
+            .send();
+        let resp = match resp {
+            Ok(resp) => resp,
+            Err(e) => {
+                let never_sent = e.is_connect();
+                let e = upstream("login request failed", e);
+                return Err(match never_sent && self.session_bundle().is_none() {
+                    true => Unsigned::untried(e),
+                    false => unanswered(e),
+                });
+            }
+        };
 
         let final_url = resp.url().clone();
         let status = resp.status();
@@ -338,18 +308,55 @@ impl Portal {
         if final_url.path().contains("/users/mfa") || body.contains("id=\"tfaSms\"") {
             return Ok(LoginOutcome::TwoFactorRequired);
         }
+        // A rate limit or a server error judges nothing that was sent.
+        if status.as_u16() == 429 || status.is_server_error() {
+            return Err(Unsigned::untried(CliError::Upstream(format!(
+                "the portal answered the sign-in with HTTP {}; wait before trying again",
+                status.as_u16()
+            ))));
+        }
         // Back on the sign-in page with the password field means the
         // credentials were rejected — a 200 that a status check would miss.
         if body.contains("id=\"password\"") || final_url.path().contains("/sign_in") {
-            return Err(CliError::Auth(
-                "invalid username or password — check `pmac config show`, then re-run `pmac auth login`".into(),
+            let page = body.to_lowercase();
+            // Devise's words for it. Not seen on this portal yet.
+            let locked = ["account is locked", "account has been locked"];
+            let (why, said) = match locked.iter().any(|l| page.contains(l)) {
+                true => (Why::Locked, "the portal says that the account is locked"),
+                false => (Why::Refused, "invalid username or password"),
+            };
+            return Err(Unsigned::because(
+                why,
+                CliError::Auth(said.into())
+                    .because(why.reason())
+                    .with_remedy(
+                        "check `pmac config show`, then run `pmac auth login --overwrite \
+                         --profile <NAME>`",
+                    ),
             ));
         }
-        Err(CliError::Upstream(format!(
+        Err(unanswered(CliError::Upstream(format!(
             "unexpected login response (HTTP {}, {})",
             status.as_u16(),
-            final_url
-        )))
+            origin_and_path(&final_url)
+        ))))
+    }
+
+    /// The sign-in page's form token. Nothing of the account is sent.
+    fn sign_in_token(&self) -> Result<String, CliError> {
+        let signin = self
+            .http
+            .get(self.authorize_url())
+            .send()
+            .map_err(|e| upstream("fetching the sign-in page failed", e))?;
+        let signin_html = signin
+            .text()
+            .map_err(|e| upstream("reading the sign-in page", e))?;
+        csrf_token(&signin_html).ok_or_else(|| {
+            CliError::Upstream(
+                "could not find the login form token — the portal may have changed".into(),
+            )
+        })
     }
 
     /// Ask the portal to (re)send a second-factor code.
@@ -401,7 +408,8 @@ impl Portal {
                 "verification failed (HTTP {}){}",
                 status.as_u16(),
                 body_hint(&text)
-            )));
+            ))
+            .with_remedy("run `pmac auth login --profile <NAME>` for another code"));
         }
         // The identity session is now authenticated; re-run authorize so the
         // client picks up the code and mypennymac sets its session cookie.
@@ -455,7 +463,7 @@ impl Portal {
         let v = parse_json(&text, "/api/account/request_token")?;
         if v.get("is_logged_in").and_then(Value::as_bool) != Some(true) {
             return Err(CliError::Auth(
-                "portal session expired — run `pmac auth login`".into(),
+                "portal session expired — run `pmac auth login --profile <NAME>`".into(),
             ));
         }
         let bearer = v
@@ -472,7 +480,6 @@ impl Portal {
             bearer: Secret::new(bearer.to_string()),
             loan_id,
         });
-        self.sync_session();
         Ok(())
     }
 
@@ -512,7 +519,6 @@ impl Portal {
             .send()
             .map_err(|e| upstream(&format!("GET {path} failed"), e))?;
         let text = self.handle(resp, path)?;
-        self.sync_session();
         parse_json(&text, path)
     }
 
@@ -534,7 +540,6 @@ impl Portal {
             .send()
             .map_err(|e| upstream(&format!("POST {path} failed"), e))?;
         let text = self.handle(resp, path)?;
-        self.sync_session();
         parse_json(&text, path)
     }
 
@@ -568,11 +573,10 @@ impl Portal {
             .send()
             .map_err(|e| upstream(&format!("POST {path} failed"), e))?;
         let text = self.handle(resp, path)?;
-        self.sync_session();
         if text.trim_start().starts_with('<') {
             return Err(CliError::Auth(
                 "portal returned HTML instead of the document (session expired) — \
-                 run `pmac auth login`"
+                 run `pmac auth login --profile <NAME>`"
                     .into(),
             ));
         }
@@ -602,7 +606,7 @@ impl Portal {
         let final_url = resp.url().clone();
         if matches!(status.as_u16(), 401 | 403) {
             return Err(CliError::Auth(format!(
-                "portal returned {} for {path} — run `pmac auth login`",
+                "portal returned {} for {path} — run `pmac auth login --profile <NAME>`",
                 status.as_u16()
             )));
         }
@@ -616,7 +620,7 @@ impl Portal {
             .is_some_and(|h| h.contains("identity."))
         {
             return Err(CliError::Auth(
-                "portal session expired — run `pmac auth login`".into(),
+                "portal session expired — run `pmac auth login --profile <NAME>`".into(),
             ));
         }
         let text = resp
@@ -633,44 +637,17 @@ impl Portal {
     }
 }
 
-/// Log in and cache the resulting session in the keychain.
-///
-/// Shared by the explicit `auth login` and the automatic recovery in
-/// [`crate::commands::Ctx::read`], so both prove the session works (via
-/// `request_token`) before storing it, and both refresh the device-trust
-/// cookies so the next unattended re-auth can still skip MFA.
-///
-/// Requires a device that has already passed MFA — the stored device cookies
-/// are what let this run without a fresh code. If the portal demands a code,
-/// that is surfaced as an auth error pointing back at interactive `auth login`.
-pub fn establish_session(
-    cfg: &Config,
-    creds: &CredentialStore,
-    username: &str,
-    password: &Secret,
-) -> Result<(), CliError> {
-    let portal = Portal::new(cfg)?;
-    if let Some(device) = creds.get(DEVICE_ACCOUNT)? {
-        portal.seed_device(device.expose());
-    }
-    match portal.login(username, password)? {
-        LoginOutcome::Authenticated => {}
-        LoginOutcome::TwoFactorRequired => {
-            return Err(CliError::Auth(
-                "portal wants a verification code — run `pmac auth login` interactively".into(),
-            ))
-        }
-    }
-    // Prove the session reads before storing it.
-    portal.loan_id()?;
-    let session = portal.session_bundle().ok_or_else(|| {
-        CliError::Upstream("login succeeded but the portal issued no session cookie".into())
-    })?;
-    creds.set(SESSION_ACCOUNT, &session)?;
-    if let Some(device) = portal.device_bundle() {
-        creds.set(DEVICE_ACCOUNT, &device)?;
-    }
-    Ok(())
+/// The password went out, and nothing says what it was worth.
+fn unanswered(e: CliError) -> Unsigned {
+    Unsigned::because(
+        Why::OutcomeUnknown,
+        e.because(Reason::PasswordOutcomeUnknown),
+    )
+}
+
+/// A URL without its query, which can carry an OAuth code.
+fn origin_and_path(url: &reqwest::Url) -> String {
+    format!("{}{}", url.origin().ascii_serialization(), url.path())
 }
 
 /// The site's own password transform, read out of its login bundle:
@@ -711,7 +688,7 @@ fn parse_json(text: &str, path: &str) -> Result<Value, CliError> {
     serde_json::from_str(text).map_err(|_| {
         if text.trim_start().starts_with('<') {
             CliError::Auth(
-                "portal returned HTML instead of JSON (session expired) — run `pmac auth login`"
+                "portal returned HTML instead of JSON (session expired) — run `pmac auth login --profile <NAME>`"
                     .into(),
             )
         } else {
@@ -901,7 +878,8 @@ mod tests {
             ..Config::default()
         })
         .unwrap()
-        .login("user", &Secret::new("dummy-password"))
+        .login("user", "dummy-password")
+        .map_err(|unsigned| unsigned.error)
     }
 
     #[test]

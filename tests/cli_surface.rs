@@ -5,14 +5,31 @@
 use assert_cmd::Command;
 use predicates::str::contains;
 
+/// The binary with a home of the tests' own, its keychain in files there, and one
+/// profile. Nothing of the owner's is read or written.
 fn pmac() -> Command {
-    Command::cargo_bin("pmac").expect("binary builds")
+    static HOME: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    let home = HOME.get_or_init(|| {
+        let home = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli-surface");
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("pmac")).expect("a home");
+        std::fs::write(home.join("pmac/config.json"), r#"{"profiles":{"home":{}}}"#)
+            .expect("a profile");
+        home
+    });
+    let mut cmd = Command::cargo_bin("pmac").expect("binary builds");
+    cmd.env("HOME", home)
+        .env("XDG_CONFIG_HOME", home)
+        .env("PMAC_TEST_KEYS", "1")
+        .env_remove("PMAC_USERNAME");
+    cmd
 }
 
 /// Every top-level command. The help/version tests iterate this so a renamed
 /// or dropped command trips a test.
 const COMMANDS: &[&str] = &[
     "auth",
+    "profiles",
     "config",
     "summary",
     "balance",
@@ -104,7 +121,7 @@ fn documents_download_requires_an_id_or_all() {
     // Neither an id nor --all is a usage error, caught before any network or
     // keychain access.
     pmac()
-        .args(["documents", "download"])
+        .args(["--profile", "home", "documents", "download"])
         .assert()
         .code(2)
         .stderr(contains("--all"));
@@ -185,6 +202,8 @@ fn no_color_in_the_environment_never_fails_a_command() {
 fn an_inverted_date_range_is_a_usage_error() {
     pmac()
         .args([
+            "--profile",
+            "home",
             "transactions",
             "list",
             "--since",
@@ -200,7 +219,14 @@ fn an_inverted_date_range_is_a_usage_error() {
 #[test]
 fn a_non_iso_date_is_a_usage_error() {
     pmac()
-        .args(["transactions", "list", "--since", "08/01/2026"])
+        .args([
+            "--profile",
+            "home",
+            "transactions",
+            "list",
+            "--since",
+            "08/01/2026",
+        ])
         .assert()
         .code(2);
 }
@@ -208,7 +234,14 @@ fn a_non_iso_date_is_a_usage_error() {
 #[test]
 fn api_rejects_invalid_json_before_the_network() {
     pmac()
-        .args(["api", "/api/loan/loans", "--data", "{not json"])
+        .args([
+            "--profile",
+            "home",
+            "api",
+            "/api/loan/loans",
+            "--data",
+            "{not json",
+        ])
         .assert()
         .code(2)
         .stderr(contains("valid JSON"));
@@ -218,7 +251,14 @@ fn api_rejects_invalid_json_before_the_network() {
 fn api_refuses_to_post_to_a_write_endpoint() {
     // Confirmation-required (exit 6), and casing is not a bypass.
     pmac()
-        .args(["api", "/API/Payment/Submit_Payment", "--data", "{}"])
+        .args([
+            "--profile",
+            "home",
+            "api",
+            "/API/Payment/Submit_Payment",
+            "--data",
+            "{}",
+        ])
         .assert()
         .code(6)
         .stderr(contains("read-only"));
@@ -249,7 +289,12 @@ fn writes_lists_only_this_cli_in_error_messages() {
 #[test]
 fn api_refuses_a_plain_http_url_before_the_keychain() {
     pmac()
-        .args(["api", "http://mypennymac.example.invalid/api/loan/loans"])
+        .args([
+            "--profile",
+            "home",
+            "api",
+            "http://mypennymac.example.invalid/api/loan/loans",
+        ])
         .assert()
         .code(2)
         .stderr(contains("only https is allowed"));

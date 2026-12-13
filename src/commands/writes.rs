@@ -1,13 +1,13 @@
 //! `pmac writes` — the portal's mutating endpoints this read-only CLI
 //! deliberately does not implement. Prints the [`crate::writes`] catalog.
 
-use pk_cli_core::{output, CliError};
+use pk_cli_core::{output, CliError, CommonArgs};
 use serde_json::{json, Value};
 
-use super::{emit, table_view, Ctx};
+use super::table_view;
 use crate::writes::CAPABILITIES;
 
-pub fn run(ctx: &Ctx) -> Result<(), CliError> {
+pub fn run(common: &CommonArgs) -> Result<(), CliError> {
     let items: Vec<Value> = CAPABILITIES
         .iter()
         .map(|c| {
@@ -20,12 +20,12 @@ pub fn run(ctx: &Ctx) -> Result<(), CliError> {
         })
         .collect();
 
-    emit(
-        ctx,
+    output::emit(
+        common.json,
         "write-capability-list",
         json!({ "items": items }),
         |v| {
-            if !ctx.common.quiet {
+            if !common.quiet {
                 eprintln!(
                 "pmac is read-only. These portal endpoints are catalogued but NOT implemented:\n"
             );

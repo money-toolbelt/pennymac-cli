@@ -1,9 +1,10 @@
 //! Non-secret settings (`~/.config/pmac/config.json`).
 //!
 //! The portal password, the identity device-trust cookies, and the cached
-//! mypennymac session all live in the OS keychain (service `piekstra.pmac`),
-//! never here.
+//! mypennymac session are never here: see [`crate::credentials`].
 
+use pk_cli_config::profile::{Profiles, StoredProfile};
+use pk_cli_core::CliError;
 use serde::{Deserialize, Serialize};
 
 /// The mypennymac servicing portal (the OAuth *client*, and the JSON API host).
@@ -17,27 +18,6 @@ pub const DEFAULT_IDENTITY_URL: &str = "https://identity.pennymac.com";
 /// portal's own front-end URL and identifies the app, not the user — but it is
 /// configurable so a portal rotation doesn't require a rebuild.
 pub const DEFAULT_CLIENT_ID: &str = "JoD8tKVbCGvsqJQ1-rm7gLA3OrfrO8xwEriXXiDrcw4";
-
-/// Keychain account: the portal password (stored so an expired session can be
-/// re-minted without a fresh MFA challenge, given the device-trust cookies).
-pub const KEYCHAIN_ACCOUNT: &str = "password";
-
-/// Keychain account: the cached mypennymac session cookie bundle (`PMST` + the
-/// load-balancer cookies). Ordinary reads authenticate with these alone, after
-/// exchanging them for a short-lived bearer via `request_token`.
-pub const SESSION_ACCOUNT: &str = "session";
-
-/// Keychain account: the identity provider's device-trust cookies
-/// (`_secure_pennymacusa_com_tfa` and friends), set when a login checks
-/// "remember this device". Replaying them lets a later login skip the SMS
-/// second factor — the difference between an unattended re-auth and a code.
-pub const DEVICE_ACCOUNT: &str = "device";
-
-/// Keychain account: an in-flight login parked mid-MFA. `auth login` on a
-/// non-trusted device sends a code and stores the identity session that
-/// requested it here, so `auth login --code <CODE>` resumes *that* session
-/// rather than starting a fresh one the code wouldn't match.
-pub const PENDING_ACCOUNT: &str = "pending-login";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Config {
@@ -53,7 +33,9 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
 
-    /// Portal login username (identity label only; secrets stay in the keychain).
+    /// The login username from before profiles. It is the one of the profile that
+    /// adopted that sign-in, and is kept as that one's, since the release before profiles
+    /// reads it with the same password. No other profile reads it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
 
@@ -65,6 +47,18 @@ pub struct Config {
     /// Turn it off to require an explicit `auth login`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_login: Option<bool>,
+
+    /// The profiles, one for each portal login. Everything above is shared by all.
+    #[serde(default, skip_serializing_if = "Profiles::is_empty")]
+    pub profiles: Profiles,
+}
+
+/// What the config keeps for one profile.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Settings {
+    /// The portal login username, an identity label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
 }
 
 impl Config {
@@ -86,13 +80,15 @@ impl Config {
             .unwrap_or_else(|| DEFAULT_CLIENT_ID.to_string())
     }
 
-    /// Resolve the login username: config, then `$PMAC_USERNAME`.
-    pub fn username(&self) -> Option<String> {
-        self.username.clone().or_else(|| {
-            std::env::var("PMAC_USERNAME")
-                .ok()
-                .filter(|s| !s.is_empty())
-        })
+    /// The username `profile` signs in with: its own, or the one from before profiles
+    /// where it adopted that sign-in.
+    pub fn username(&self, profile: &StoredProfile) -> Result<Option<String>, CliError> {
+        let own: Settings = self.profiles.settings(profile.name())?;
+        let earlier = || {
+            let adopted = profile.legacy_credential().is_some();
+            self.username.clone().filter(|_| adopted)
+        };
+        Ok(own.username.or_else(earlier))
     }
 
     /// Whether to re-authenticate automatically on session expiry.

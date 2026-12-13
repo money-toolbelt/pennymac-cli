@@ -8,7 +8,8 @@ terms.
 ## Ground rules (this reads a real person's mortgage account)
 
 - **Never commit secrets or personal data.** The password, session cookie, and
-  device-trust cookies live only in the OS keychain. Nothing credential-like or
+  device-trust cookies live only in the OS keychain, or in the vault encrypted under a key
+  held there. Nothing credential-like or
   personal belongs in the repo, tests, fixtures, or commit messages.
 - **Fixtures are scrubbed captures.** Structure is preserved exactly; every
   name, address, balance, amount, ID, and token is replaced with an obvious
@@ -17,7 +18,8 @@ terms.
 - **Read-only by default.** Every command observes. This CLI implements no
   mutating endpoint; the write catalog in `src/writes.rs`, the `api` POST
   guard, and the docs must stay in agreement.
-- **Secrets never on argv or in logs.** Read them from the keychain or stdin.
+- **Secrets never on argv or in logs.** They come in by prompt, stdin or
+  `--from-env`.
 
 ## Dev loop
 
