@@ -26,7 +26,8 @@ unimplemented.
 > risk.
 
 Conforms to the **piekstra-cli/1** spec: `--json` on every command, standard
-`auth` / `config` / `self-update` / `completions` / `info`, keychain-only
+`auth` / `config` / `self-update` / `completions` / `info`, secrets in the keychain or
+in a vault whose key is in the keychain
 secrets, ISO dates, and family exit codes.
 
 ## Install
@@ -86,6 +87,11 @@ not sign in, later commands send nothing and are exit 3:
 | `account_locked` | unlock the account at the portal, then `pmac auth retry --profile <NAME>` |
 | `password_outcome_unknown` | nobody knows whether the password was right. A command after 15 minutes sends it once more; after a second such try it waits for a person |
 | `account_mismatch` | the profile's `username` was changed: store that username's password |
+
+With `--json`, `auth status` has `password_block` (`reason`, `at`, `again_at`) while a try
+holds the password back, and `mismatch` (the error) while the stored sign-in is of another
+username. `auth retry` answers `auth-retry/v1`: `sent`, and `signed_in`; when the portal wants
+a code it is exit 3, `code_waiting`, as for `auth login`.
 
 `pmac auth retry --profile <NAME>` sends the password once more after you confirm it
 (`--force` without a terminal). After a rate limit, a server error or no connection a
@@ -188,7 +194,7 @@ for the threat model.
 | `profiles list \| add \| rename \| remove \| adopt \| leftovers` | one profile for each portal login |
 | `auth login \| status \| logout \| set-credential` | credential + session management |
 | `auth retry` | one more try of a stored password that commands stopped sending |
-| `auth key`, `auth reset` | what the keychain does with each item; remove every entry of the vault after a lost key |
+| `auth key`, `auth reset` | what the keychain does with each item; after a lost key, remove every entry of the vault and the keychain items from before profiles |
 | `config path \| show \| set \| unset` | non-secret settings; `username` is the profile's, the rest is shared |
 | `summary` / `balance` | amount due, due date, balances, rate, property |
 | `loan` | deep loan view: servicer, investor, rate type, terms, property, MI |

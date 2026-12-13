@@ -51,7 +51,8 @@ enum Command {
     /// Portal login, session status, and credential management.
     #[command(subcommand)]
     Auth(AuthCmd),
-    /// The profiles, one for each portal login: list, add, rename, remove, adopt.
+    /// The profiles, one for each portal login: list, add, rename, remove, adopt,
+    /// leftovers. `--profile` picks one for a command.
     #[command(subcommand)]
     Profiles(ProfilesCommand),
     /// Non-secret settings.
@@ -82,7 +83,8 @@ enum Command {
     /// Message-center notices from the servicer.
     #[command(subcommand)]
     Messages(messages::Cmd),
-    /// The account holder on file.
+    /// The account holder on file (not a login: `--profile` picks one of those).
+    #[command(alias = "account-holder")]
     Profile,
     /// Portal write endpoints this CLI deliberately does not implement.
     Writes,
@@ -115,8 +117,8 @@ enum AuthCmd {
     /// keychain did (auth-key/v1). Run it at the screen after an update and answer each
     /// dialog with Always Allow, so that none is left for a run nobody watches.
     Key(KeyArgs),
-    /// Remove every entry of the vault and its key, of every profile (auth-reset/v1):
-    /// for a key that is lost. The keychain items from before profiles stay.
+    /// Remove every entry of the vault and its key, of every profile, and the keychain
+    /// items from before profiles (auth-reset/v1): for a key that is lost.
     Reset(ResetArgs),
 }
 
@@ -255,8 +257,14 @@ fn auth_cmd(ctx: &Ctx, cmd: &AuthCmd) -> Result<(), CliError> {
 fn reset(common: &CommonArgs, args: &ResetArgs, config: &ConfigStore) -> Result<(), CliError> {
     let store = Store::open()?;
     let profiles = || Ok(config.load::<Config>()?.profiles);
+    let items = || store.delete_items();
     Reset::new(BIN, "Pennymac", &store.vault, &store.lock)
         .profiles(&profiles)
+        .also(
+            "the keychain items of the sign-in from before profiles: store its password again \
+             with `pmac auth login --overwrite --profile <NAME>`",
+            &items,
+        )
         .run(args, common)
 }
 

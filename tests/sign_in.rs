@@ -481,8 +481,7 @@ fn a_refused_password_needs_a_new_one_or_a_retry() {
     let retry = ["--profile", "home", "--json", "auth", "retry", "--force"];
     let answer = |a: Assert| -> Value { serde_json::from_slice(&a.get_output().stdout).unwrap() };
     let v = answer(home.pmac(&retry).success());
-    let expected =
-        json!({"schema": "auth-retry/v1", "sent": true, "signed_in": true, "code_sent": false});
+    let expected = json!({"schema": "auth-retry/v1", "sent": true, "signed_in": true});
     assert_eq!(v, expected);
     let last = || {
         portal
@@ -684,5 +683,20 @@ fn two_commands_at_once_send_one_password() {
         let reads = [0; 2].map(|_| scope.spawn(|| home.read_portal().0));
         assert_eq!(reads.map(|r| r.join().unwrap()), [0, 0]);
     });
+    assert_eq!(portal.sent(), 1);
+}
+
+/// `auth reset` takes the sign-in from before profiles with the vault, so a refused
+/// password does not outlive its record.
+#[test]
+fn a_reset_takes_the_adopted_sign_in_with_its_record() {
+    let portal = Portal::start(Answer::Wrong);
+    let home = Home::adopted(&portal);
+    assert_eq!(home.read_portal().1, "password_refused");
+    home.pmac(&["auth", "reset", "--force"]).success();
+    for account in ["password", "session", "device"] {
+        assert_eq!(home.item(account), None, "{account}");
+    }
+    home.read_portal();
     assert_eq!(portal.sent(), 1);
 }

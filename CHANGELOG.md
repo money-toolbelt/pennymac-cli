@@ -13,6 +13,9 @@
 - `$PMAC_USERNAME` is no longer read: `pmac config set username <you> --profile <NAME>`.
 - `auth logout --forget` keeps the config file, which holds the profiles.
 - `auth set-credential` needs the profile's `username` first, and ends the stored session.
+- `auth reset` removes the keychain items from before profiles too: their record of the last
+  try is in the vault it clears. Store the password again with `auth login --overwrite`.
+- `pmac profile` is the account holder, not a login; `account-holder` is another name for it.
 
 **The stored password**
 

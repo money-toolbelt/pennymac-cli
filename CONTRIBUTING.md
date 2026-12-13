@@ -25,7 +25,7 @@ terms.
 
 ```console
 $ make verify     # fmt-check + clippy -D warnings + tests + smoke — the CI gate
-$ make test       # unit + integration (fully offline; no network, no creds)
+$ make test       # unit + integration (only the local test portal on 127.0.0.1; no creds)
 $ make dev        # debug build, re-signed so keychain grants survive rebuilds
 $ cargo run -- <command>
 ```

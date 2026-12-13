@@ -268,7 +268,15 @@ impl Store {
     }
 
     /// Write `new` where `before`, all of it as it was read under the lock, differs.
-    /// The record of a try is written first, so a run that is killed here has it.
+    ///
+    /// For the adopted profile the record of the last try is in the vault and the password
+    /// in the keychain, so a write cut short between them must never leave a password with
+    /// a record that lets it go out when it should not:
+    /// - another password: the items first, the record last. Without the items written the
+    ///   old record stays, so a refused password stays stopped.
+    /// - the same password with a record: the record first, so a try is on record before
+    ///   anything else of it.
+    /// - the same password with its record cleared: the record last.
     pub fn put(
         &self,
         profile: &StoredProfile,
@@ -286,9 +294,16 @@ impl Store {
             }
             .map_err(failed);
         }
-        if new.beside != before.beside {
-            let entry = beside_entry(profile);
-            self.vault.put_json(&entry, &new.beside).map_err(failed)?;
+        let record = || -> Result<(), CliError> {
+            if new.beside != before.beside {
+                let entry = beside_entry(profile);
+                self.vault.put_json(&entry, &new.beside).map_err(failed)?;
+            }
+            Ok(())
+        };
+        let record_first = new.password == before.password && new.beside.guard.record().is_some();
+        if record_first {
+            record()?;
         }
         for account in ITEMS {
             match (before.item(account), new.item(account)) {
@@ -299,7 +314,21 @@ impl Store {
                 _ => {}
             }
         }
+        if !record_first {
+            record()?;
+        }
         Ok(())
+    }
+
+    /// The keychain items from before profiles, removed with `auth reset`: their record is
+    /// in the vault that goes, and a refused password must not outlive it. How many there
+    /// were.
+    pub fn delete_items(&self) -> Result<usize, CliError> {
+        let mut removed = 0;
+        for account in ITEMS {
+            removed += usize::from(self.items.delete(account)?);
+        }
+        Ok(removed)
     }
 
     /// Whether a sign-in could be stored, asked before one starts.
@@ -427,7 +456,8 @@ fn in_commands(e: CliError, profile: &ProfileName) -> CliError {
     match e.reason() {
         Some(KEY_UNUSABLE) => e.with_remedy(format!(
             "`{BIN} auth reset` removes every entry of the vault and its key, for every \
-             profile; then sign in again"
+             profile, and the sign-in from before profiles with them; then store the password \
+             again with `{BIN} auth login --overwrite --profile <NAME>`"
         )),
         Some(Reason::CredentialUnreadable) => e.with_remedy(format!(
             "`{BIN} auth logout --forget --profile {profile}` removes it; then store the \
@@ -626,6 +656,69 @@ mod tests {
         store.put(&new, &full(), &Credentials::default()).unwrap();
         assert_eq!(store.vault.entry_count().unwrap(), 0);
         assert!(!store.delete(&new).unwrap());
+    }
+
+    /// A keychain that refuses to store a password, as a person can.
+    struct NoPassword(MemoryKeys);
+
+    impl KeyStore for NoPassword {
+        fn get(&self, account: &str) -> Result<Option<Secret>, CliError> {
+            self.0.get(account)
+        }
+        fn set(&self, account: &str, value: &Secret) -> Result<(), CliError> {
+            match account {
+                PASSWORD_ITEM => Err(CliError::Keychain("denied".into())),
+                _ => self.0.set(account, value),
+            }
+        }
+        fn delete(&self, account: &str) -> Result<bool, CliError> {
+            self.0.delete(account)
+        }
+    }
+
+    /// A new password whose item could not be written leaves the old one's record: a
+    /// refused password stays stopped.
+    #[test]
+    fn a_record_outlives_a_password_that_was_not_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Arc::new(NoPassword(MemoryKeys::new()));
+        keys.0.set(PASSWORD_ITEM, &Secret::new("refused")).unwrap();
+        let store = Store::at(keys.clone(), dir.path());
+        let (old, _) = profiles();
+        let before = store.get(&old, Need::All).unwrap();
+        let mut refused = before.clone();
+        refused.beside.guard = blocked();
+        store.put(&old, &before, &refused).unwrap();
+        let mut new = refused.clone();
+        new.new_password("someone", "fresh".into()).unwrap();
+        assert!(store.put(&old, &refused, &new).is_err());
+        let now = store.get(&old, Need::All).unwrap();
+        assert!(now.beside.guard.record().is_some(), "the record went");
+        assert_eq!(
+            now.password.as_ref().map(Sensitive::expose),
+            Some("refused")
+        );
+    }
+
+    /// A record of a refusal, as `send_password` writes it.
+    fn blocked() -> PasswordGuard {
+        let mut entry = serde_json::json!({});
+        let mut guard: PasswordGuard = serde_json::from_value(entry.take()).unwrap();
+        let _ = pk_cli_auth::password_guard::send_password(
+            &mut guard,
+            |g| g,
+            1_800_000_000,
+            pk_cli_auth::password_guard::Sender::Run,
+            |_| Ok(()),
+            |_| unreachable!(),
+            |_| -> Result<(), _> {
+                Err(pk_cli_auth::password_guard::Unsigned::because(
+                    pk_cli_auth::password_guard::Why::Refused,
+                    CliError::Auth("refused".into()),
+                ))
+            },
+        );
+        guard
     }
 
     /// `auth key` asks for every item a later run can need, the vault's key among them.

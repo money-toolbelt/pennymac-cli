@@ -169,7 +169,7 @@ pub fn retry(common: &CommonArgs, args: &RetryArgs, account: &Account) -> Result
     let stored = account.stored()?;
     let Some(block) = stored.beside.guard.record().cloned() else {
         let done = RetryDone::nothing(stored.session.is_some(), None);
-        return said(common, &done, false, || {
+        return said(common, &done, || {
             format!("nothing to retry: no failed try holds back the password of profile `{name}`")
         });
     };
@@ -188,28 +188,22 @@ pub fn retry(common: &CommonArgs, args: &RetryArgs, account: &Account) -> Result
         account.check_owner(&latest)?;
         account.send(&mut latest, Sender::Person(&block), Some(CodeChannel::Sms))
     })?;
-    let mut answer = RetryDone::new(None);
     match done {
-        SignedIn::Session => said(common, &answer, false, || session_stored(account)),
-        SignedIn::Code => {
-            answer.signed_in = false;
-            said(common, &answer, true, || code_sent(account).to_string())
-        }
+        SignedIn::Session => said(common, &RetryDone::new(None), || session_stored(account)),
+        // The portal took the password and wants a code: as for `auth login`.
+        SignedIn::Code => Err(code_sent(account)),
     }
 }
 
-/// `auth-retry/v1`, and pmac's own `code_sent`: the password was taken, and a code is
-/// still to be entered.
+/// `auth-retry/v1`.
 fn said(
     common: &CommonArgs,
     done: &RetryDone,
-    code_sent: bool,
     text: impl FnOnce() -> String,
 ) -> Result<(), CliError> {
     if common.json {
-        let mut v = serde_json::to_value(done)
+        let v = serde_json::to_value(done)
             .map_err(|e| CliError::Other(format!("encoding the answer: {e}")))?;
-        v["code_sent"] = code_sent.into();
         output::json(&v);
     } else if !common.quiet {
         eprintln!("{}", text());
