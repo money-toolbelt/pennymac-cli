@@ -27,8 +27,7 @@ unimplemented.
 
 Conforms to the **piekstra-cli/1** spec: `--json` on every command, standard
 `auth` / `config` / `self-update` / `completions` / `info`, secrets in the keychain or
-in a vault whose key is in the keychain
-secrets, ISO dates, and family exit codes.
+in a vault whose key is in the keychain, ISO dates, and family exit codes.
 
 ## Install
 
